@@ -1,56 +1,38 @@
-# CellWeaver
+<h1 align="center">CellWeaver</h1>
 
-CellWeaver integrates spatial transcriptomics and multiplexed protein imaging to estimate cell-type proportions at each RNA location and cell-type probabilities for individual protein-profiled cells. The two assays can measure different numbers of locations and cells, at different spatial resolutions, on the same or adjacent tissue sections.
+<p align="center">
+  <strong>Cell-type mapping across spatial transcriptomics and multiplexed protein imaging</strong>
+</p>
 
-| Starting point | Workflow |
-| --- | --- |
-| Every cell has a known RNA spot | [Annotate cells using spot membership](#1-annotate-cells-with-known-spot-memberships) |
-| The assays share a coordinate frame, but some cells fall outside capture spots | [Interpolate compositions for outside cells](#2-annotate-cells-inside-and-outside-spots) |
-| The sections have separate coordinate frames | [Align RNA to protein and annotate cells](#3-align-sections-and-annotate-cells) |
-| You have a fitted model and additional protein measurements | [Predict cell types without refitting](#4-annotate-additional-cells-after-fitting) |
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#inputs">Inputs</a> ·
+  <a href="#workflows">Workflows</a> ·
+  <a href="#outputs">Outputs</a>
+</p>
 
-To try all four workflows without downloading a dataset, [install CellWeaver](#install-and-import) and start with the [CPU example](#a-small-example-to-run-on-cpu).
+---
 
-## Install and import
+One RNA spot can cover several cells, while a protein image can resolve them individually.
+**CellWeaver** combines spatial RNA counts and protein measurements to estimate **cell-type proportions at each RNA location** and **cell-type probabilities for each imaged cell**. It can also align adjacent tissue sections without requiring one-to-one cell matches.
 
-CellWeaver 0.1.0 requires Python 3.10 or later. To run directly from the source tree, clone the repository and install the core dependencies. For GPU use, install a PyTorch build compatible with your CUDA environment first.
+[![CellWeaver overview showing assay inputs, joint inference, cell labels, spot composition, uncertainty and applications](demo/CellWeaver_overview.png)](demo/CellWeaver_overview.png)
+
+## Install
+
+Use a fresh Python environment. The CPU example was tested with Python 3.12, PyTorch 2.10.0 and Pyro 1.9.2. For GPU support, install a CUDA-compatible build of PyTorch 2.10.0 first.
 
 ```bash
-git clone https://github.com/chaozit/CellWeaver.git
+git clone https://github.com/YangLabHKUST/CellWeaver.git
 cd CellWeaver
-python -m pip install "numpy>=1.24" "scipy>=1.10" "torch>=2.1" "pyro-ppl>=1.9.1" "tqdm>=4.65" "threadpoolctl>=3.1"
-python -c "import cellweaver as cw; print(cw.__version__)"
+python -m pip install "numpy>=1.24" "scipy>=1.10" "torch==2.10.0" \
+    "pyro-ppl==1.9.2" "tqdm>=4.65" "threadpoolctl>=3.1"
 ```
 
-Run Python from the repository root so it can find the `cellweaver/` package. If your checkout includes `pyproject.toml`, you can instead install the package with `python -m pip install .` or use `python -m pip install ".[preprocessing]"` to include AnnData and Scanpy.
+## Quick start
 
-## Inputs shared by all fits
-
-Let **S** denote RNA locations, **N** protein-profiled cells, **G** genes, **J** proteins and **K** reference cell types. We use *spot* for an RNA location, which can also be a bin or an individual RNA-profiled cell. The rows of the RNA and protein matrices do not need to correspond one to one.
-
-| Input to `cw.CellWeaverData` | Shape | Values and ordering |
-| --- | --- | --- |
-| `y` | S × G | Raw, nonnegative integer RNA counts. Dense and supported sparse matrices are accepted. |
-| `x` | N × J | Protein intensities. The default hurdle-Gamma model requires nonnegative values and at least one positive measurement per protein. |
-| `xi` | K × G | Nonnegative reference RNA signatures. Match the gene order in `y`. Each gene and each type must have positive total reference mass. |
-| `marker_mask` | K × J | Boolean or binary marker assignments. Match the type order in `xi` and the protein order in `x`. A 1 marks a protein as a foreground marker for that type. |
-
-CellWeaver uses the supplied signatures without rescaling them. The library size for each spot (`exposure`) must match the gene set used to normalize the reference signatures. If you normalized `xi` over the genes in `y`, use the default row sums of `y`. If you normalized `xi` over all measured genes and then selected a subset, supply the original full library sizes. Keep `y` as raw counts in either case.
-
-For AnnData workflows, `cw.prepare_reference` builds signatures from annotated single-cell RNA counts. For data already in a common coordinate frame, `cw.prepare_data` combines spatial measurements, a reference and a dictionary mapping cell types to protein markers.
-
-| Optional input | Default | Purpose |
-| --- | --- | --- |
-| `type_names` | String indices starting at `"0"` | Names in reference row order |
-| `gene_names`, `protein_names`, `spot_names`, `cell_names` | `None` | Unique identifiers in input order |
-| `device` | CUDA if available, otherwise CPU | Choose a device explicitly with `"cpu"` or `"cuda:0"` |
-| `dtype` | `torch.float32` | Floating-point precision for model parameters |
-| `coordinate_units` | `None` | Records units such as `"um"` without converting coordinates |
-| `provenance` | `{}` | Records preprocessing choices, such as protein scaling or gene selection |
-
-### A small example to run on CPU
-
-Run the Python blocks below in order. The example uses three spots, six cells and two cell types. It requires no data download. The short training schedules demonstrate the API. For real data, choose fitting budgets and bandwidths appropriate to your experiment.
+Start Python from the repository root and run this example on the CPU. It uses three RNA spots, six imaged cells and two cell types. Each cell has a known spot assignment. The short training schedule is for demonstration only.
 
 ```python
 import numpy as np
@@ -71,13 +53,7 @@ cell_xy = np.array([[1., 0.], [5., 3.], [20., 1.],
                     [22., 5.], [10., 22.], [12., 18.]])
 demo = cw.FitConfig(rna_steps=2, steps=4, final_fixed_steps=1,
                     eb_every=2, posterior_samples=4, seed=8)
-```
 
-## 1. Annotate cells with known spot memberships
-
-When every protein-profiled cell has an assigned RNA spot, pass one zero-based spot index per cell in `cell_spot`. Coordinates are optional. Each cell uses the composition of its assigned spot together with its protein measurements.
-
-```python
 mapped_data = cw.CellWeaverData(**common, cell_spot=[0, 0, 1, 1, 2, 2])
 mapped = cw.fit(mapped_data, config=demo, verbose=False)
 
@@ -87,9 +63,54 @@ print(np.asarray(mapped_data.type_names)[mapped.labels])
 np.testing.assert_allclose(mapped.cell_probabilities.sum(axis=1), 1, atol=1e-6)
 ```
 
+The first two lines show the shapes of the spot proportions `(3, 2)` and cell probabilities `(6, 2)`. The third line lists the most likely type for each cell.
+
+## Inputs
+
+Let **S** denote RNA locations, **N** protein-profiled cells, **G** genes, **J** proteins and **K** reference cell types. We use *spot* for an RNA location, which can also be a bin or an individual RNA-profiled cell. The rows of the RNA and protein matrices do not need to correspond one to one.
+
+| Input to `cw.CellWeaverData` | Shape | Values and ordering |
+| --- | --- | --- |
+| `y` | S × G | Raw, nonnegative integer RNA counts. Dense and supported sparse matrices are accepted. |
+| `x` | N × J | Protein intensities. The default hurdle-Gamma model requires nonnegative values and at least one positive measurement per protein. |
+| `xi` | K × G | Nonnegative reference RNA signatures. Match the gene order in `y`. Each gene and each type must have positive total reference mass. |
+| `marker_mask` | K × J | Boolean or binary marker assignments. Match the type order in `xi` and the protein order in `x`. A 1 marks a protein as a foreground marker for that type. |
+
+<details>
+<summary>Reference normalization, AnnData and optional inputs</summary>
+
+CellWeaver uses the supplied signatures without rescaling them. The library size for each spot (`exposure`) must match the gene set used to normalize the reference signatures. If you normalized `xi` over the genes in `y`, use the default row sums of `y`. If you normalized `xi` over all measured genes and then selected a subset, supply the original full library sizes. Keep `y` as raw counts in either case.
+
+For AnnData workflows, `cw.prepare_reference` builds signatures from annotated single-cell RNA counts. For data already in a common coordinate frame, `cw.prepare_data` combines spatial measurements, a reference and a dictionary mapping cell types to protein markers.
+
+| Optional input | Default | Purpose |
+| --- | --- | --- |
+| `type_names` | String indices starting at `"0"` | Names in reference row order |
+| `gene_names`, `protein_names`, `spot_names`, `cell_names` | `None` | Unique identifiers in input order |
+| `device` | CUDA if available, otherwise CPU | Choose a device explicitly with `"cpu"` or `"cuda:0"` |
+| `dtype` | `torch.float32` | Floating-point precision for model parameters |
+| `coordinate_units` | `None` | Records units such as `"um"` without converting coordinates |
+| `provenance` | `{}` | Records preprocessing choices, such as protein scaling or gene selection |
+
+</details>
+
+## Workflows
+
+The quick start uses known spot assignments. To try all four workflows, run the remaining examples in order in the same Python session. The prediction example uses the preceding fits.
+
+<details>
+<summary>1. Use known spot assignments</summary>
+
+When every protein-profiled cell has an assigned RNA spot, pass one zero-based spot index per cell in `cell_spot`. Coordinates are optional. Each cell uses the composition of its assigned spot together with its protein measurements.
+
+See the [quick start](#quick-start) for a complete example.
+
 The default call `cw.fit(mapped_data)` uses RNA warmup followed by joint training. Use `rna_steps=0` to include both assays from the first training step. To exclude RNA observations from initialization and fitting, use `observation_mode="protein_only"`. This option still requires valid RNA fields and a fixed cell-to-spot mapping.
 
-## 2. Annotate cells inside and outside spots
+</details>
+
+<details>
+<summary>2. Annotate cells inside and outside capture spots</summary>
 
 Use `-1` for cells outside RNA capture spots. Supply both coordinate arrays in the same tissue frame and a positive `outside_bandwidth` in the same units. In this example, the second and fourth cells are outside.
 
@@ -111,7 +132,10 @@ W[i, s] = softmax over s of (−‖cell_xy[i] − spot_xy[s]‖² / (2h²))
 
 Here π is the S × K matrix of spot compositions. Each row of τ gives the local cell-type mixture before applying that cell's protein likelihood. Outside cells still contribute protein evidence during training. This workflow leaves the coordinates fixed.
 
-## 3. Align sections and annotate cells
+</details>
+
+<details>
+<summary>3. Align tissue sections and annotate cells</summary>
 
 For unregistered sections, pass the original RNA positions in `spot_xy` (S × 2) and the protein-cell positions in `cell_xy` (N × 2). Convert both to the same physical units first. For example, when aligning Xenium to CODEX, use Xenium as the RNA source and CODEX as the target frame.
 
@@ -159,7 +183,10 @@ The following defaults apply to `cw.fit(data, mode="alignment")` with the hurdle
 
 **Diagnostics.** Inspect `aligned.alignment.coarse_history` for candidate ELBOs and `aligned.alignment.refinement_history` for round-by-round transformations. Geometry losses measure the protein objective and cannot be compared directly with ELBOs. When applying the transform to other RNA coordinates in the original frame, use `aligned.alignment.transform(xy)` to preserve the fitted centers and reflection.
 
-## 4. Annotate additional cells after fitting
+</details>
+
+<details>
+<summary>4. Predict cell types for additional cells without refitting</summary>
 
 Use `cw.predict_cells` with the original data and its fitted result. Supply new protein measurements in the same column order and on the same scale. Each call returns an M × K NumPy array for M new cells and leaves the fit unchanged.
 
@@ -182,9 +209,11 @@ For outside queries, the bandwidth defaults to the fitted `outside_bandwidth`. F
 
 Prediction defaults to `num_draws=64` and `seed=2718`. To match a fit's posterior sampling settings, pass its posterior sample count and `result.metadata["posterior_seed"]` explicitly.
 
-## Results and checkpoints
+</details>
 
-Both workflows return a `cw.CellWeaverResult`.
+## Outputs
+
+Both annotation and alignment fits return a `cw.CellWeaverResult`. Predictions from `cw.predict_cells` return a probability matrix.
 
 | Field | Shape or meaning |
 | --- | --- |
@@ -196,6 +225,10 @@ Both workflows return a `cw.CellWeaverResult`.
 | `alignment` | Fitted transformation and search histories, or `None` for fixed annotation |
 | `posterior`, `history`, `metadata` | Posterior summaries, training losses, configuration and input provenance |
 | `fit_state` | Variational parameters, prior parameters and optimizer state |
+| `uncertainty_score()` | Relative uncertainty for each cell assignment |
+
+<details>
+<summary>Save and reload an aligned model</summary>
 
 Save the full result to retain the spatial transformation for later prediction.
 
@@ -209,7 +242,10 @@ uncertainty = restored.uncertainty_score()
 
 Keep the original measurements, axis order, marker assignments, precision and mapping with the checkpoint. A standalone `FitState` does not contain the full alignment result. Record the Git commit alongside each analysis to distinguish code revisions that share a version number.
 
-## Fitting defaults and hardware
+</details>
+
+<details>
+<summary>Fitting defaults and hardware</summary>
 
 | Standard RNA and protein annotation | Default |
 | --- | --- |
@@ -224,7 +260,10 @@ Alignment uses Pyro and native PyTorch spatial operations. With `spatial_backend
 
 For large RNA panels, `rna_chunk_size=4096` limits the number of RNA locations processed together. Sparse input storage alone does not eliminate dense rate calculations. Smaller chunks can reduce peak memory use.
 
-## Model and interpretation
+</details>
+
+<details>
+<summary>Model assumptions and interpretation</summary>
 
 CellWeaver models RNA counts with a Poisson likelihood and a Dirichlet prior on each spot's composition. By default, annotation uses observed within-spot cell counts to set this prior. Alignment uses a uniform prior unless independent counts or explicit concentrations are supplied.
 
@@ -233,3 +272,5 @@ The default hurdle-Gamma model separates detection from positive protein intensi
 CellWeaver estimates spot compositions jointly from both assays. Thus `cell_mixtures` can reflect protein information even before the individual cell's likelihood is applied. The default uncertainty score compares each cell's posterior to the mean composition across spots. It is a relative measure and does not estimate a calibrated probability of misclassification.
 
 Normalized Gaussian weights still sum to one far from the observed tissue. Inspect the transformed coordinates and tissue overlap before interpreting edge cells. Missing reference types, ambiguous markers and partial overlap can affect both registration and annotation.
+
+</details>
