@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <strong>Cell-type mapping across spatial transcriptomics and multiplexed protein imaging</strong>
+  <strong>Fine-grained spatial cell-type mapping through multimodal integration across resolutions</strong>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 
 ---
 
-**CellWeaver** integrates spatial transcriptomics and multiplexed protein imaging to estimate **cell-type proportions at each RNA location** and **cell-type probabilities for each imaged cell**. It can also align adjacent tissue sections without requiring one-to-one cell matches.
+**CellWeaver** integrates spatial transcriptomics and multiplexed protein imaging to estimate **cell-type proportions at each RNA location** and **cell-type probabilities for each imaged cell**. It also enables probabilistic alignment of adjacent tissue sections without requiring one-to-one cell matches.
 
 [![CellWeaver overview showing assay inputs, joint inference, cell labels, spot composition, uncertainty and applications](demo/CellWeaver_overview.png)](demo/CellWeaver_overview.png)
 
@@ -31,7 +31,7 @@ Watch CellWeaver align Visium and CODEX sections from a lung adenocarcinoma samp
 
 ## Install
 
-Run the following commands in a fresh Python 3.12 environment. For GPU acceleration, install a CUDA-compatible build of PyTorch 2.10.0 first.
+Run the following commands in a Python 3.12 environment. For GPU acceleration, install a CUDA-compatible build of PyTorch 2.10.0 first.
 
 ```bash
 git clone https://github.com/YangLabHKUST/CellWeaver.git
@@ -42,7 +42,6 @@ python -m pip install "torch==2.10.0" "pyro-ppl==1.9.2" "anndata>=0.10" "scanpy>
 
 ## Tutorials
 
-- [**Quick start with CellWeaver**](tutorials/quickstart.ipynb) · Run a simulated tissue example on CPU or load your own AnnData files. Estimate cell-type proportions, annotate cells and plot the results.
 - [**Visium and CODEX integration**](tutorials/quickstart_visium_codex.ipynb) · Start from Space Ranger output and a table of segmented CODEX cells. Align adjacent sections or use an existing registration to annotate cells.
 
 ## Usage
