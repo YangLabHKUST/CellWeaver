@@ -1520,6 +1520,10 @@ def fit(data: CellWeaverData, *, mode: Literal["annotation", "alignment"] = "ann
         posterior_seed=None) -> CellWeaverResult:
     """Fit posterior cell identities with annotation or rigid alignment.
 
+    Pass the output of ``prepare_data`` directly for alignment. For annotation,
+    first use ``data = construct_mapping(data, ...)`` or supply ``cell_spot``
+    when constructing ``CellWeaverData`` from arrays.
+
     Both modes use the same HalfNormal hurdle-Gamma model, ordered
     two-Gamma initialization, latent ordered foreground/background detection rates and a mean-field protein guide.
     Gaussian shares marker increments within each protein, uses a signed Normal
@@ -1558,6 +1562,9 @@ def fit(data: CellWeaverData, *, mode: Literal["annotation", "alignment"] = "ann
     """
     if mode not in ("annotation", "alignment"):
         raise ValueError("mode must be 'annotation' or 'alignment'")
+    if mode == "annotation" and data.cell_spot is None:
+        raise ValueError("annotation requires a supplied cell_spot mapping; "
+                         "call data = construct_mapping(data, ...) before fit")
     hurdle_gamma = protein_likelihood == "hurdle_gamma"
     if hurdle_gamma:
         hierarchy_config = _resolve_halfnormal_config(hierarchy_config)
@@ -1580,8 +1587,6 @@ def fit(data: CellWeaverData, *, mode: Literal["annotation", "alignment"] = "ann
     if config.posterior_samples < 1:
         raise ValueError("posterior_samples must be positive")
     if mode == "annotation":
-        if data.cell_spot is None:
-            raise ValueError("annotation requires a supplied cell_spot mapping")
         if alignment is not None:
             raise ValueError("alignment configuration is only used in alignment mode")
         config, options = _annotation_options(config, training_schedule,

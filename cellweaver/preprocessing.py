@@ -5,17 +5,18 @@ CellWeaverData and composition priors, then reference and AnnData preparation.
 Optional AnnData/Scanpy imports remain local to the preparation functions.
 """
 from dataclasses import dataclass, field
-from copy import deepcopy
+from copy import copy, deepcopy
 import hashlib
 import json
 from typing import Sequence
+import warnings
 
 import numpy as np
 from scipy import sparse
 import torch
 
-from ._spatial import SpatialMapping, build_spatial_mapping
-from .utils import select_reference_genes, validate_positive_int
+from ._spatial import SpatialMapping, _units, build_spatial_mapping
+from .utils import as_numpy, select_reference_genes, validate_positive_int
 
 
 # RNA storage and fixed-data views. No probability model is defined here.
@@ -272,6 +273,8 @@ class CellWeaverData:
     # Exact Dirichlet alpha per [spot, type], not a total concentration.
     # None preserves the original symmetric Dirichlet(1,...,1) prior.
     pi_prior_concentration: torch.Tensor | None = None
+    # Keep original coordinate precision for radius tests and exact cache checks.
+    _source_xy: dict[str, np.ndarray] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self):
         target = self.device if self.device is not None else (
@@ -317,13 +320,6 @@ class CellWeaverData:
         ).detach()
         if self.exposure.shape != (self.num_spots,) or not torch.isfinite(self.exposure).all() or (self.exposure <= 0).any():
             raise ValueError("exposure must contain one finite positive library size per spot")
-        if self.cell_spot is not None:
-            mapping = torch.as_tensor(self.cell_spot, device=self.device)
-            if mapping.shape != (self.num_cells,) or not torch.isfinite(mapping).all() or (mapping != mapping.round()).any():
-                raise ValueError("cell_spot must contain one integer index per cell")
-            if ((mapping < -1) | (mapping >= self.num_spots)).any():
-                raise ValueError("cell_spot values must be spot indices or -1 for outside cells")
-            self.cell_spot = mapping.long()
         for name, size in (("spot_xy", self.num_spots), ("cell_xy", self.num_cells)):
             value = getattr(self, name)
             if value is not None:
@@ -342,6 +338,18 @@ class CellWeaverData:
                 if len(values) != size or len(set(values)) != size:
                     raise ValueError(f"{name} must contain one unique name per axis entry")
                 setattr(self, name, values)
+        self._validate_mapping()
+        # Caller-supplied preprocessing records remain portable in checkpoints.
+        self.provenance = json.loads(json.dumps(self.provenance, allow_nan=False))
+
+    def _validate_mapping(self):
+        if self.cell_spot is not None:
+            mapping = torch.as_tensor(self.cell_spot, device=self.device)
+            if mapping.shape != (self.num_cells,) or not torch.isfinite(mapping).all() or (mapping != mapping.round()).any():
+                raise ValueError("cell_spot must contain one integer index per cell")
+            if ((mapping < -1) | (mapping >= self.num_spots)).any():
+                raise ValueError("cell_spot values must be spot indices or -1 for outside cells")
+            self.cell_spot = mapping.long()
         if self.spatial_mapping is not None:
             mapping = self.spatial_mapping
             if not isinstance(mapping, SpatialMapping):
@@ -363,8 +371,18 @@ class CellWeaverData:
             if self.coordinate_units is not None and self.coordinate_units != mapping.coordinate_units:
                 raise ValueError("spatial_mapping coordinate_units do not match inputs")
             self.coordinate_units = mapping.coordinate_units
-        # Caller-supplied preprocessing records remain portable in checkpoints.
-        self.provenance = json.loads(json.dumps(self.provenance, allow_nan=False))
+            self._source_xy = {"spot_xy": mapping.spot_xy, "cell_xy": mapping.cell_xy}
+
+    def _mapping_xy(self, name):
+        current = getattr(self, name)
+        if current is None:
+            raise ValueError(f"construct_mapping requires {name} coordinates")
+        # A caller may have replaced the model coordinates after preparation.
+        original = self._source_xy.get(name)
+        if original is not None and torch.equal(current, torch.as_tensor(
+                original, dtype=current.dtype, device=current.device)):
+            return original
+        return as_numpy(current)
 
     def metadata(self):
         return {"axes": {name: list(getattr(self, name)) if getattr(self, name) is not None else None
@@ -396,7 +414,7 @@ class CellWeaverData:
 
     def to(self, device):
         """Return a validated copy on another device without modifying inputs."""
-        return CellWeaverData(
+        result = CellWeaverData(
             self.y, self.x, self.xi, self.marker_mask, self.exposure,
             self.cell_spot, self.spot_xy, self.cell_xy, self.type_names,
             device=device, dtype=self.dtype,
@@ -406,6 +424,8 @@ class CellWeaverData:
             spatial_mapping=self.spatial_mapping,
             pi_prior_concentration=self.pi_prior_concentration,
         )
+        result._source_xy = self._source_xy
+        return result
 
 
 # Fixed spot-composition priors from physical capture-area counts.
@@ -459,8 +479,6 @@ def resolve_pi_prior(data, mode="cell-count", counts=None, c_min=0.1, *,
     Alignment has no established correspondence, so it needs independent
     counts to use a count-based prior. Never count interpolated assignments.
     """
-    from copy import copy
-    import torch
     if mode not in ('uniform', 'cell-count'):
         raise ValueError("pi_prior must be 'uniform' or 'cell-count'")
     if data.pi_prior_concentration is not None:
@@ -694,17 +712,19 @@ def prepare_data(
     protein_metadata=None,
     rna_spatial_key="spatial",
     protein_spatial_key="spatial",
-    bandwidth=None,
-    spot_radius=None,
-    cell_spot=None,
-    spatial_mapping=None,
-    coverage=0.95,
     coordinate_units="um",
     device=None,
     dtype=None,
     pi_prior_concentration=None,
-):
-    """Convert RNA/protein AnnData and a prepared reference into ``CellWeaverData``.
+    **legacy_mapping,
+) -> CellWeaverData:
+    """Prepare the same RNA and protein inputs for alignment and annotation.
+
+    Both coordinate arrays must use the same physical unit. Their frames may
+    differ. Pass the result directly to ``fit(data, mode="alignment")``. For
+    registered assays, use ``data = construct_mapping(data, ...)`` before
+    annotation. By default both ``cell_spot`` and ``spatial_mapping`` are None.
+    Passing mapping options here is deprecated.
 
     ``markers`` maps reference cell-type names to protein names. Protein values
     are used as supplied (no implicit scaling, log transform, or thresholding).
@@ -716,19 +736,23 @@ def prepare_data(
     Sparse RNA counts remain sparse through selection, exposure calculation,
     and CellWeaverData construction; fitting never requires their dense export.
 
-    Coordinates must already share a frame and physical unit. Supply
-    ``bandwidth`` and either a circular ``spot_radius`` or an observed integer
-    ``cell_spot`` vector (-1 outside). Alternatively reuse ``spatial_mapping``
-    after verifying its axes and coordinates. Unsupported outside cells raise
-    an error; use ``build_spatial_mapping`` to inspect them before fitting.
     Input AnnData objects are never modified.
     ``pi_prior_concentration`` optionally supplies a positive [spots, types]
     Dirichlet alpha matrix, ordered by RNA rows and reference.type_names.
     It changes the prior only; the variational Dirichlet remains unrestricted.
     """
     from collections.abc import Mapping
-    import torch
-        
+
+    if legacy_mapping:
+        for key in legacy_mapping:
+            if key not in ("bandwidth", "spot_radius", "cell_spot", "spatial_mapping", "coverage"):
+                raise TypeError(f"prepare_data() got an unexpected keyword argument {key!r}")
+        warnings.warn("Pass mapping options to construct_mapping(data, ...) after prepare_data(...).",
+                      DeprecationWarning, stacklevel=2)
+        if legacy_mapping.get("spatial_mapping") is not None:
+            # The old API always took coverage from the cached mapping.
+            legacy_mapping.pop("coverage", None)
+
     if not isinstance(reference, ReferenceData):
         raise TypeError("reference must come from prepare_reference or ReferenceData.load")
     if protein_metadata is not None and not isinstance(protein_metadata, Mapping):
@@ -778,43 +802,17 @@ def prepare_data(
 
     if rna_spatial_key not in adata_rna.obsm or protein_spatial_key not in adata_protein.obsm:
         raise ValueError("RNA and protein AnnData must contain the specified spatial coordinates")
-    spot_xy = np.asarray(adata_rna.obsm[rna_spatial_key], dtype=np.float64)
-    cell_xy = np.asarray(adata_protein.obsm[protein_spatial_key], dtype=np.float64)
+    spot_xy = np.array(adata_rna.obsm[rna_spatial_key], dtype=np.float64, copy=True)
+    cell_xy = np.array(adata_protein.obsm[protein_spatial_key], dtype=np.float64, copy=True)
     spot_names = tuple(str(v) for v in adata_rna.obs_names)
     cell_names = tuple(str(v) for v in adata_protein.obs_names)
-    if spatial_mapping is None:
-        if bandwidth is None:
-            raise ValueError("bandwidth is required when building a new spatial mapping")
-        spatial_mapping = build_spatial_mapping(
-            spot_xy, cell_xy, bandwidth=bandwidth, spot_radius=spot_radius,
-            cell_spot=cell_spot, coverage=coverage, spot_names=spot_names,
-            cell_names=cell_names, coordinate_units=coordinate_units)
-    else:
-        if not isinstance(spatial_mapping, SpatialMapping):
-            raise TypeError("spatial_mapping must be a SpatialMapping")
-        if bandwidth is not None or spot_radius is not None or cell_spot is not None:
-            raise ValueError("supply a spatial_mapping or new geometry parameters, not both")
-        for name, expected in (("spot_names", spot_names), ("cell_names", cell_names)):
-            if tuple(getattr(spatial_mapping, name)) != expected:
-                raise ValueError(f"spatial_mapping {name} do not match AnnData order")
-        for name, expected in (("spot_xy", spot_xy), ("cell_xy", cell_xy)):
-            if not np.array_equal(getattr(spatial_mapping, name), expected):
-                raise ValueError(f"spatial_mapping {name} do not match AnnData coordinates")
-        if spatial_mapping.coordinate_units != coordinate_units:
-            raise ValueError("spatial_mapping coordinate_units do not match inputs")
-    if not spatial_mapping.supported.all():
-        bad = np.flatnonzero(~spatial_mapping.supported)
-        names = [cell_names[i] for i in bad[:8]]
-        raise ValueError(f"{len(bad)} cells have no spot within the spatial cutoff: {names}; "
-                         "inspect build_spatial_mapping(...).supported, check coordinates, "
-                         "or increase bandwidth")
 
-    return CellWeaverData(
+    data = CellWeaverData(
         y=y, x=x, xi=reference.xi, marker_mask=marker_mask, exposure=exposure,
-        cell_spot=spatial_mapping.cell_spot, spot_xy=spot_xy, cell_xy=cell_xy,
+        spot_xy=spot_xy, cell_xy=cell_xy,
         type_names=reference.type_names, gene_names=reference.gene_names,
         protein_names=protein_names, spot_names=spot_names, cell_names=cell_names,
-        coordinate_units=coordinate_units, spatial_mapping=spatial_mapping,
+        coordinate_units=_units(coordinate_units),
         pi_prior_concentration=pi_prior_concentration,
         device=device, dtype=torch.float32 if dtype is None else dtype,
         provenance={"preprocessing": "STitch3D-selected-gene-reference-v1",
@@ -825,6 +823,69 @@ def prepare_data(
                     "protein_spatial_key": protein_spatial_key,
                     "exposure": "sum of selected RNA gene counts"},
     )
+    if data.dtype != torch.float64:
+        data._source_xy = {"spot_xy": spot_xy, "cell_xy": cell_xy}
+    if legacy_mapping:
+        return construct_mapping(data, **legacy_mapping)
+    return data
+
+
+def construct_mapping(
+    data: CellWeaverData,
+    *,
+    bandwidth=None,
+    spot_radius=None,
+    cell_spot=None,
+    coverage=None,
+    spatial_mapping=None,
+) -> CellWeaverData:
+    """Return a copy with fixed cell-to-spot weights for annotation.
+
+    The coordinates must share a frame. Supply a positive ``bandwidth`` and
+    either ``spot_radius`` or one zero-based ``cell_spot`` index per cell
+    (-1 outside). The Gaussian cutoff encloses ``coverage`` mass (default 0.95).
+    Alternatively pass just ``spatial_mapping`` to reuse a saved mapping with
+    matching axes, coordinates and units. To inspect unsupported cells before
+    constructing a fit-ready mapping, use ``build_spatial_mapping`` directly.
+
+    The original data remain available for alignment or other mappings.
+    The returned object shares the prepared measurements and priors.
+    """
+    if not isinstance(data, CellWeaverData):
+        raise TypeError("data must be a CellWeaverData object from prepare_data or the constructor")
+    spot_xy = data._mapping_xy("spot_xy")
+    cell_xy = data._mapping_xy("cell_xy")
+    if spatial_mapping is None:
+        if bandwidth is None:
+            raise ValueError("bandwidth is required when building a new spatial mapping")
+        spatial_mapping = build_spatial_mapping(
+            spot_xy, cell_xy, bandwidth=bandwidth,
+            spot_radius=as_numpy(spot_radius, passthrough=True),
+            cell_spot=as_numpy(cell_spot, passthrough=True),
+            coverage=0.95 if coverage is None else coverage,
+            spot_names=data.spot_names, cell_names=data.cell_names,
+            coordinate_units="um" if data.coordinate_units is None else data.coordinate_units)
+    else:
+        if not isinstance(spatial_mapping, SpatialMapping):
+            raise TypeError("spatial_mapping must be a SpatialMapping")
+        if any(value is not None for value in (bandwidth, spot_radius, cell_spot, coverage)):
+            raise ValueError("supply a spatial_mapping or new geometry parameters, not both")
+        for name, expected in (("spot_xy", spot_xy), ("cell_xy", cell_xy)):
+            if not np.array_equal(getattr(spatial_mapping, name), expected):
+                raise ValueError(f"spatial_mapping {name} do not match input coordinates")
+
+    # Reuse validation without rescanning the RNA and protein matrices.
+    mapped = copy(data)
+    mapped.spatial_mapping = spatial_mapping
+    mapped.cell_spot = spatial_mapping.cell_spot
+    mapped._validate_mapping()
+    if not spatial_mapping.supported.all():
+        bad = np.flatnonzero(~spatial_mapping.supported)
+        names = [mapped.cell_names[i] for i in bad[:8]]
+        raise ValueError(f"{len(bad)} cells have no spot within the spatial cutoff: {names}; "
+                         "inspect build_spatial_mapping(...).supported, check coordinates, "
+                         "or increase bandwidth")
+    return mapped
 
 
 def _adata_matrix(adata, layer, label):
