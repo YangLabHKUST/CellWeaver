@@ -1,4 +1,11 @@
-<h1 align="center">CellWeaver</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)"
+            srcset="demo/cellweaver_logo_dark.svg">
+    <img src="demo/cellweaver_logo.svg"
+         width="308" alt="CellWeaver">
+  </picture>
+</p>
 
 <p align="center">
   <strong>Cell-type mapping across spatial transcriptomics and multiplexed protein imaging</strong>
