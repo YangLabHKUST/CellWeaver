@@ -42,7 +42,16 @@ python -m pip install "torch==2.10.0" "pyro-ppl==1.9.2" "anndata>=0.10" "scanpy>
 
 ## Tutorials
 
-- [**Visium and CODEX integration**](tutorials/quickstart_visium_codex.ipynb) · Start from Space Ranger output and a table of segmented CODEX cells. Align adjacent sections or use an existing registration to annotate cells.
+Start with the [CPU notebook](tutorials/quickstart.ipynb) using simulated data, or [integrate Visium and CODEX](tutorials/quickstart_visium_codex.ipynb) using your own files.
+
+| Tissue | Notebook | What you’ll see |
+| --- | --- | --- |
+| Kidney cancer | [ccRCC](tutorials/ccRCC_32um.ipynb) | Cell types mapped from 32 µm RNA bins and protein measurements |
+| Lymph node | [DBiTplus](tutorials/DBiTplus.ipynb) | Germinal center B cells in dark and light zones |
+| Colorectal cancer | [1. Alignment](tutorials/COAD_alignment.ipynb) · [2. Annotation](tutorials/COAD.ipynb) | Six aligned sections and spatial agreement across Visium HD, CosMx and Xenium |
+| Liver cancer | [HCC](tutorials/HCC.ipynb) | Pretreatment CD8 T cell proximity to Tregs in responders and nonresponders |
+
+Open a tissue notebook on GitHub to view saved figures. Rerunning it requires separate data files. For local runs, start Jupyter from the repository root with `python -m jupyter lab` after installing JupyterLab and the dependencies above.
 
 ## Usage
 
